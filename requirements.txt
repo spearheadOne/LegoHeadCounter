@@ -1,0 +1,5 @@
+ultralytics>=8.3,<9      # YOLO training and ONNX export (pulls in torch)
+opencv-python>=4.10,<5   # image processing, selectROI GUI, DNN inference
+numpy>=1.26
+onnx>=1.15               # needed for export
+certifi>=2026.11.20
