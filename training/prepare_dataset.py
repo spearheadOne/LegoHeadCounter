@@ -1,5 +1,7 @@
 from pathlib import Path
-
+from random import Random
+from shutil import copyfile
+from PIL import Image
 import cv2
 
 if __package__:
@@ -8,49 +10,58 @@ else:
     from download_dataset import download_dataset
 
 
-def prepare_dataset() -> Path:
-    """Write YOLO labels and previews, then return the labels directory."""
-    dataset_dir = download_dataset()
-    raw_dir = dataset_dir / "raw_images"
-    modified_dir = dataset_dir / "modified_images" / "modified_images"
-
-    preview_dir = dataset_dir.parent / "lego_yolo" / "preview_images"
-    preview_dir.mkdir(parents=True, exist_ok=True)
-
-    labels_dir = dataset_dir.parent / "lego_yolo" / "labels"
-    labels_dir.mkdir(parents=True, exist_ok=True)
+DATASET_LEN = 116
+TRAINING_LEN = round(DATASET_LEN * 0.8)
 
 
+def make_label(modified_path: Path, image_size: tuple[int, int]) -> str:
     flags = cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
+    modified = cv2.imread(str(modified_path), flags)
+    if modified is None:
+        raise FileNotFoundError(f"Could not read {modified_path}")
 
-    # The Kaggle archive has matching image IDs from 000 through 115.
-    for index in range(116):
-        image_id = f"{index:03d}"
-        name = f"{image_id}.jpg"
-        modified = cv2.imread(str(modified_dir / name), flags)
-        hsv = cv2.cvtColor(modified, cv2.COLOR_BGR2HSV)
-        green = cv2.inRange(hsv, (45, 180, 120), (85, 255, 255))
-        figure = cv2.bitwise_not(green)
+    hsv = cv2.cvtColor(modified, cv2.COLOR_BGR2HSV)
+    green = cv2.inRange(hsv, (45, 180, 120), (85, 255, 255))
+    x, y, w, h = cv2.boundingRect(cv2.bitwise_not(green))
 
-        raw = cv2.imread(str(raw_dir / name), flags)
-        x, y, w, h = cv2.boundingRect(figure)
-        height, width = raw.shape[:2]
+    width, height = image_size
+    cx = (x + w / 2) / width
+    cy = (y + h / 2) / height
+    return f"0 {cx:.6f} {cy:.6f} {w / width:.6f} {h / height:.6f}\n"
 
-        center_x = (x + w / 2) / width
-        center_y = (y + h / 2) / height
-        box_width = w / width
-        box_height = h / height
 
-        label = f"0 {center_x:.6f} {center_y:.6f} {box_width:.6f} {box_height:.6f}\n"
-        (labels_dir / f"{image_id}.txt").write_text(label, encoding="utf-8")
+def prepare_training_dataset() -> Path:
+    source = download_dataset()
+    photos = source / "raw_images"
+    modified = source / "modified_images" / "modified_images"
+    output = source.parent / "lego_yolo"
 
-        preview = raw.copy()
-        cv2.rectangle(preview, (x, y), (x + w - 1, y + h - 1), (255, 0, 0), 5)
-        preview_path = preview_dir / f"{image_id}-preview.jpg"
-        cv2.imwrite(str(preview_path), preview)
+    ids = [f"{i:03d}" for i in range(DATASET_LEN)]
+    Random(42).shuffle(ids)
+    splits = (("train", ids[:TRAINING_LEN]), ("val", ids[TRAINING_LEN:]))
 
-    return labels_dir
+    for split, image_ids in splits:
+        images_dir = output / "images" / split
+        labels_dir = output / "labels" / split
+        images_dir.mkdir(parents=True, exist_ok=True)
+        labels_dir.mkdir(parents=True, exist_ok=True)
+
+        for image_id in image_ids:
+            filename = f"{image_id}.jpg"
+            with Image.open(photos / filename) as photo:
+                label = make_label(modified / filename, photo.size)
+                # Keep the pixel orientation used to calculate the box.
+                photo.save(images_dir / filename, quality=95, exif=b"")
+
+            (labels_dir / f"{image_id}.txt").write_text(label, encoding="utf-8")
+
+    config = output / "dataset.yaml"
+    config.write_text(
+        "train: images/train\nval: images/val\nnames:\n  0: minifigure\n",
+        encoding="utf-8",
+    )
+    return config
 
 
 if __name__ == "__main__":
-    print(f"YOLO labels saved in {prepare_dataset()}")
+    print(f"Dataset config: {prepare_training_dataset()}")
