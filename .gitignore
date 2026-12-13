@@ -225,3 +225,5 @@ __marimo__/
 .idea
 
 training/data/
+training/runs/
+training/yolo11n.pt
