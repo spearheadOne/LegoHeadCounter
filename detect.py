@@ -1,47 +1,81 @@
-from pathlib import Path
-
 import cv2
 import numpy as np
+from pathlib import Path
+
+from training.model_config import CONFIDENCE_THRESHOLD, IMAGE_SIZE, NMS_THRESHOLD, SECONDARY_SIZE
+
 
 class MinifigureDetector:
-    def __init__(self):
-        model = Path(__file__).parent / "model" / "detector.onnx"
+    def __init__(self, model=Path(__file__).parent / "model" / "detector.onnx",
+                 *, multi_scale: bool = False, tiled: bool = False):
+        self.multi_scale = multi_scale
+        self.tiled = tiled
         self.net = cv2.dnn.readNetFromONNX(str(model))
 
-    def detect(self, image) -> list[tuple[int,int,int,int]]:
-        size = 416
-
+    def _predict(self, image, long_side):
         height, width = image.shape[:2]
-        scale = size / max(height, width)
-        resized = cv2.resize(image, (int(width * scale), int(height * scale)))
-
-        resized_height, resized_width = resized.shape[:2]
-        top = (size - resized_height) // 2
-        bottom = size - resized_height - top
-        left = (size - resized_width) // 2
-        right = size - resized_width - left
-
-        padded = cv2.copyMakeBorder(resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=(0, 0, 0))
-
-        blob = cv2.dnn.blobFromImage(padded, 1/255.0, (size, size), swapRB=True, crop=False)
-        self.net.setInput(blob)
+        scale = long_side / max(height, width)
+        w, h = max(1, round(width * scale)), max(1, round(height * scale))
+        left = (IMAGE_SIZE - w) // 2
+        top = (IMAGE_SIZE - h) // 2
+        padded = np.full((IMAGE_SIZE, IMAGE_SIZE, 3), 114, dtype=np.uint8)
+        padded[top:top + h, left:left + w] = cv2.resize(image, (w, h))
+        self.net.setInput(cv2.dnn.blobFromImage(padded, 1 / 255.0, swapRB=True))
         predictions = self.net.forward()[0].T
+        candidates = predictions[predictions[:, 4] > CONFIDENCE_THRESHOLD]
+        # Map both passes to original image coordinates before suppressing duplicates.
+        candidates[:, :2] -= candidates[:, 2:4] / 2
+        candidates[:, :2] -= (left, top)
+        candidates[:, :4] /= scale
+        return candidates
 
-        boxes = predictions[:, :4].copy()
-        boxes[:, :2] -= boxes[:, 2:] / 2
+    def _predict_tiles(self, image):
+        height, width = image.shape[:2]
+
+        # Two tiles covering 4/7 of an axis each overlap by 25% of a tile.
+        tile_width = min(width - 1, (4 * width + 6) // 7)
+        tile_height = min(height - 1, (4 * height + 6) // 7)
+
+        for top in (0, height - tile_height):
+            for left in (0, width - tile_width):
+                tile = image[top:top + tile_height, left:left + tile_width]
+                boxes = self._predict(tile, IMAGE_SIZE)
+
+                # Ignore predictions centered in the padding around the tile.
+                centers = boxes[:, :2] + boxes[:, 2:4] / 2
+                inside = ((centers >= 0) & (centers < (tile_width, tile_height))).all(axis=1)
+                boxes = boxes[inside]
+
+                # Clip the box to the tile, then move it into photo coordinates.
+                limit = (tile_width, tile_height)
+                end = np.clip(boxes[:, :2] + boxes[:, 2:4], 0, limit)
+                boxes[:, :2] = np.clip(boxes[:, :2], 0, limit)
+                boxes[:, 2:4] = end - boxes[:, :2]
+                boxes[:, :2] += (left, top)
+                yield boxes
+
+    def detect(self, image) -> list[tuple[int, int, int, int]]:
+        height, width = image.shape[:2]
+
+        passes = [self._predict(image, IMAGE_SIZE)]
+        if self.multi_scale and SECONDARY_SIZE < IMAGE_SIZE:
+            passes.append(self._predict(image, SECONDARY_SIZE))
+
+        if self.tiled and min(height, width) > 1:
+            passes.extend(self._predict_tiles(image))
+
+        predictions = np.concatenate(passes)
+
         keep = cv2.dnn.NMSBoxes(
-            boxes.tolist(), predictions[:, 4].tolist(), 0.25, 0.45
+            predictions[:, :4].tolist(), predictions[:, 4].tolist(),
+            0.0, NMS_THRESHOLD
         )
+        kept = predictions[np.asarray(keep, dtype=np.intp).reshape(-1)]
+        boxes = kept[:, :4].copy()
+        boxes[:, 2:] += boxes[:, :2]
 
-        result = []
-        for index in np.asarray(keep).reshape(-1):
-            x, y, w, h = boxes[index]
-            x1 = round(np.clip((x - left) / scale, 0, width - 1))
-            y1 = round(np.clip((y - top) / scale, 0, height - 1))
-            x2 = round(np.clip((x + w - left) / scale, 0, width - 1))
-            y2 = round(np.clip((y + h - top) / scale, 0, height - 1))
-            if x1 < x2 and y1 < y2:
-                result.append((x1, y1, x2, y2))
+        bounds = (width - 1, height - 1, width - 1, height - 1)
+        boxes = np.rint(np.clip(boxes, 0, bounds)).astype(int)
+        valid = (boxes[:, 2:] > boxes[:, :2]).all(axis=1)
 
-
-        return result
+        return [tuple(box) for box in boxes[valid].tolist()]

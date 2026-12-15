@@ -1,14 +1,10 @@
 from pathlib import Path
 from random import Random
-from shutil import copyfile
 from PIL import Image
 import cv2
 
-if __package__:
-    from download_dataset import download_dataset
-else:
-    from download_dataset import download_dataset
-
+from download_dataset import download_dataset
+from make_group_photos import make_group_photos
 
 DATASET_LEN = 116
 TRAINING_LEN = round(DATASET_LEN * 0.8)
@@ -54,6 +50,11 @@ def prepare_training_dataset() -> Path:
                 photo.save(images_dir / filename, quality=95, exif=b"")
 
             (labels_dir / f"{image_id}.txt").write_text(label, encoding="utf-8")
+
+    make_group_photos(source, output, ids[:TRAINING_LEN])
+    make_group_photos(
+        source, output, ids[TRAINING_LEN:], count=8, overlap_count=4, crowd_count=8, split="val"
+    )
 
     config = output / "dataset.yaml"
     config.write_text(
