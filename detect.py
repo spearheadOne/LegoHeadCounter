@@ -1,13 +1,13 @@
 import cv2
 import numpy as np
-from pathlib import Path
 
-from training.model_config import CONFIDENCE_THRESHOLD, IMAGE_SIZE, NMS_THRESHOLD, SECONDARY_SIZE
+from training.model_config import (
+    CONFIDENCE_THRESHOLD, DEFAULT_MODEL, IMAGE_SIZE, NMS_THRESHOLD, SECONDARY_SIZE,
+)
 
 
 class MinifigureDetector:
-    def __init__(self, model=Path(__file__).parent / "model" / "detector.onnx",
-                 *, multi_scale: bool = False, tiled: bool = False):
+    def __init__(self, model=DEFAULT_MODEL, *, multi_scale: bool = False, tiled: bool = False):
         self.multi_scale = multi_scale
         self.tiled = tiled
         self.net = cv2.dnn.readNetFromONNX(str(model))

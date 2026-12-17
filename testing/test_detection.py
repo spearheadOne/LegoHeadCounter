@@ -8,18 +8,11 @@ import cv2
 import numpy as np
 
 from detect import MinifigureDetector
-from photo.photo_counter import parse_args
-from testing.auto_label import review, save_example
+from training.auto_label import review, save_example
 from training.make_group_photos import make_crowd
 
 
 class DetectorTest(unittest.TestCase):
-    def test_photo_counter_defaults_to_two_passes(self):
-        with patch("sys.argv", ["photo_counter", "image.jpg"]):
-            self.assertTrue(parse_args().multi_scale)
-        with patch("sys.argv", ["photo_counter", "image.jpg", "--no-multi-scale"]):
-            self.assertFalse(parse_args().multi_scale)
-
     def test_tile_sizes_and_offsets(self):
         with patch.object(cv2.dnn, "readNetFromONNX"):
             detector = MinifigureDetector(tiled=True)
@@ -66,23 +59,25 @@ class DatasetTest(unittest.TestCase):
                 self.assertGreaterEqual(min(x - w / 2, y - h / 2), -1e-6)
                 self.assertLessEqual(max(x + w / 2, y + h / 2), 1.000001)
 
-    def test_review_and_save(self):
+    @patch.object(cv2, "imshow")
+    @patch.object(cv2, "getWindowProperty", return_value=1)
+    @patch.object(cv2, "waitKey")
+    def test_review_keys(self, wait_key, visible, show):
         image = np.zeros((100, 200, 3), np.uint8)
-        boxes = [(2, 2, 8, 8)]
+        for key, action in [("t", "train"), ("v", "val"), (" ", None), ("\x1b", "quit")]:
+            with self.subTest(key=key):
+                wait_key.side_effect = [-1, ord(key)]
+                self.assertEqual(review(image), action)
+        wait_key.side_effect = [-1]
+        visible.return_value = 0
+        self.assertEqual(review(image), "quit")
 
-        def clicks(window, edit):
-            edit(cv2.EVENT_RBUTTONDOWN, 3, 3, 0, None)
-            edit(cv2.EVENT_LBUTTONDOWN, 150, 75, 0, None)
-            edit(cv2.EVENT_LBUTTONUP, 50, 25, 0, None)
-
-        with patch.object(cv2, "imshow"), patch.object(cv2, "setMouseCallback", clicks), \
-                patch.object(cv2, "waitKey", return_value=ord("v")), \
-                patch.object(cv2, "getWindowProperty", return_value=1):
-            split = review(image, boxes)
-        self.assertEqual(split, "val")
+    def test_save_predicted_box(self):
+        image = np.zeros((100, 200, 3), np.uint8)
+        boxes = [(50, 25, 150, 75)]
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            save_example(root, split, "example", image, boxes)
+            save_example(root, "val", "example", image, boxes)
             self.assertTrue((root / "images/val/example.jpg").exists())
             label = (root / "labels/val/example.txt").read_text()
             self.assertEqual(label.strip(), "0 0.500000 0.500000 0.500000 0.500000")

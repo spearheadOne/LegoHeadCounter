@@ -4,13 +4,7 @@ from random import Random
 import cv2
 import numpy as np
 
-
-def read_image(path: Path):
-    flags = cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
-    image = cv2.imread(str(path), flags)
-    if image is None:
-        raise FileNotFoundError(f"Could not read {path}")
-    return image
+from training.dataset_utils import figure_mask, read_image, save_yolo_example, yolo_label
 
 
 def load_cutout(source: Path, image_id: str):
@@ -20,9 +14,7 @@ def load_cutout(source: Path, image_id: str):
     if raw.shape != modified.shape:
         raise ValueError(f"Image and mask sizes differ for {filename}")
 
-    hsv = cv2.cvtColor(modified, cv2.COLOR_BGR2HSV)
-    green = cv2.inRange(hsv, (45, 180, 120), (85, 255, 255))
-    mask = cv2.bitwise_not(green)
+    mask = figure_mask(modified)
     x, y, width, height = cv2.boundingRect(mask)
     if width == 0 or height == 0:
         raise ValueError(f"No figure found in {filename}")
@@ -36,21 +28,6 @@ def resize_cutout(figure, mask, scale):
     figure = cv2.resize(figure, size, interpolation=cv2.INTER_AREA)
     visible = cv2.resize(mask, size, interpolation=cv2.INTER_NEAREST) != 0
     return figure, visible
-
-
-def yolo_label(box: tuple[int, int, int, int], canvas_size: tuple[int, int]) -> str:
-    x, y, width, height = box
-    canvas_width, canvas_height = canvas_size
-    cx = (x + width / 2) / canvas_width
-    cy = (y + height / 2) / canvas_height
-    return f"0 {cx:.6f} {cy:.6f} {width / canvas_width:.6f} {height / canvas_height:.6f}"
-
-
-def save_group(images_dir: Path, labels_dir: Path, name: str, canvas, labels: list[str]):
-    image_path = images_dir / f"{name}.jpg"
-    if not cv2.imwrite(str(image_path), canvas):
-        raise OSError(f"Could not save {image_path}")
-    (labels_dir / f"{name}.txt").write_text("\n".join(labels) + "\n", encoding="utf-8")
 
 
 def make_overlapping_group(background, cutouts, rng: Random):
@@ -148,7 +125,8 @@ def make_group_photos(
     *,
     crowd_count: int = 45,
     split: str = "train",
-) -> None:
+) -> list[Path]:
+    generated = []
     rng = Random(23 if split == "train" else 47)
     canvas_width, canvas_height = 960, 720
 
@@ -189,7 +167,7 @@ def make_group_photos(
 
             labels.append(yolo_label((x, y, width, height), (canvas_width, canvas_height)))
 
-        save_group(images_dir, labels_dir, f"group_{index:03d}", canvas, labels)
+        generated.append(save_yolo_example(images_dir, labels_dir, f"group_{index:03d}", canvas, labels))
 
     if overlap_count or crowd_count:
         # Cache small cutouts for the shelf scenes, which reuse many figures.
@@ -205,11 +183,13 @@ def make_group_photos(
 
         for index in range(overlap_count):
             canvas, labels = make_overlapping_group(rng.choice(backgrounds), cutouts, rng)
-            save_group(images_dir, labels_dir, f"group_rows_{index:03d}", canvas, labels)
+            generated.append(save_yolo_example(images_dir, labels_dir, f"group_rows_{index:03d}", canvas, labels))
 
         for index in range(crowd_count):
             canvas, labels = make_crowd(rng.choice(backgrounds), cutouts, rng)
-            save_group(images_dir, labels_dir, f"group_crowd_{index:03d}", canvas, labels)
+            generated.append(save_yolo_example(images_dir, labels_dir, f"group_crowd_{index:03d}", canvas, labels))
+
+    return generated
 
 
 def make_crowd(background, cutouts, rng):
